@@ -1,0 +1,9 @@
+mode,task,jobs,min_start_delay_ms,avg_start_delay_ms,max_start_delay_ms,min_response_ms,avg_response_ms,max_response_ms,local_misses,local_miss_pct,t3_queue_wait_min_ms,t3_queue_wait_avg_ms,t3_queue_wait_max_ms,t1_urgent_e2e_jobs,t1_urgent_e2e_min_ms,t1_urgent_e2e_avg_ms,t1_urgent_e2e_max_ms,t1_urgent_e2e_misses,t1_urgent_e2e_miss_pct,t1_routine_e2e_jobs,t1_routine_e2e_min_ms,t1_routine_e2e_avg_ms,t1_routine_e2e_max_ms,t1_routine_e2e_misses,t1_routine_e2e_miss_pct,config_offered_cpu_load_pct,busywork_scaled_offered_cpu_load_pct
+Normal,T1_GateControl,70,0.063,0.06334285714285715,0.064,3.095,3.0955714285714286,3.099,0,0.0,,,,10,15.095,15.095,15.095,0,0.0,60,16.095,21.76233333333333,28.095,40,66.66666666666667,43.0,43.20066666666666
+Stress,T1_GateControl,70,0.063,0.06394285714285715,0.064,3.095,3.0950571428571427,3.099,0,0.0,,,,10,27.095,32.195,38.095,10,100.0,60,30.095,97.19511666666666,355.095,60,100.0,103.0,103.48066666666666
+Normal,T2_TrackMonitor,50,0.0,0.23602,1.178,2.035,2.9251799999999997,5.221,0,0.0,,,,,,,,,,,,,,,,43.0,43.20066666666666
+Stress,T2_TrackMonitor,50,0.001,0.16963999999999999,0.65,14.04,18.24278,20.549,13,26.0,,,,,,,,,,,,,,,,103.0,103.48066666666666
+Normal,T3_LinkManager,70,0.057,3.375242857142857,10.164,9.71,13.140828571428573,19.98,N/A,N/A,0.057,3.375242857142857,10.164,,,,,,,,,,,,,43.0,43.20066666666666
+Stress,T3_LinkManager,70,0.076,6.293285714285715,36.286,9.471,16.11077142857143,46.102,N/A,N/A,0.076,6.293285714285715,36.286,,,,,,,,,,,,,103.0,103.48066666666666
+Normal,T4_DiagLogger,20,0.0,1.0740999999999998,2.149,8.199,8.795549999999999,9.393,0,0.0,,,,,,,,,,,,,,,,43.0,43.20066666666666
+Stress,T4_DiagLogger,20,7.339,144.3115,279.907,37.616,194.91670000000002,329.858,19,95.0,,,,,,,,,,,,,,,,103.0,103.48066666666666
