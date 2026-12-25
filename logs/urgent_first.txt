@@ -1,17 +1,17 @@
-ESP-ROM:esp32c3-api1-20210207
-Build:Feb  7 2021
-rst:0x1 (POWERON),boot:0xc (SPI_FAST_FLASH_BOOT)
-SPIWP:0xee
-mode:DIO, clock div:1
-load:0x3fcd6100,len:0x420
-load:0x403ce000,len:0x90c
-load:0x403d0000,len:0x2370
-entry 0x403ce000
+ESP-ROM:esp32c3-api1-20210207
+Build:Feb  7 2021
+rst:0x1 (POWERON),boot:0xc (SPI_FAST_FLASH_BOOT)
+SPIWP:0xee
+mode:DIO, clock div:1
+load:0x3fcd6100,len:0x420
+load:0x403ce000,len:0x90c
+load:0x403d0000,len:0x2370
+entry 0x403ce000
 MODE=COMMS tick_ms=1 loops_per_us=3.865
 POLICY=URGENT_FIRST
 CONFIG messages=36 round_ms=100 link_ms=10 t1_load_us=3000 urgent_e2e_deadline_us=20000
 busyWork(3000) measured 3014 us
-task,job,msg_id,class,event_us,release_us,start_us,finish_us,start_delay_us,response_us,deadline_us,miss
+task,job,msg_id,class,event_us,release_us,start_us,finish_us,start_delay_us,response_us,deadline_us,miss
 T2_TrackMonitor,0,1,URGENT,0,0,0,36,0,36,20000,0
 T3_LinkManager,0,1,URGENT,0,8,104,10000,96,9992,0,0
 T1_GateControl,0,1,URGENT,0,10000,10064,13096,64,3096,15000,0
@@ -120,8 +120,8 @@ T3_LinkManager,34,33,ROUTINE,1102000,1102009,1139197,1149003,37188,46994,0,0
 T1_GateControl,34,33,ROUTINE,1102000,1149003,1149067,1152098,64,3095,15000,0
 T3_LinkManager,35,34,ROUTINE,1104000,1104009,1152199,1162000,48190,57991,0,0
 T1_GateControl,35,34,ROUTINE,1104000,1162000,1162064,1165095,64,3095,15000,0
---- MESSAGES ---
-order,round,msg_id,class,event_us,queued_us,selected_us,forwarded_us,finish_us,e2e_us,deadline_us,miss
+--- MESSAGES ---
+order,round,msg_id,class,event_us,queued_us,selected_us,forwarded_us,finish_us,e2e_us,deadline_us,miss
 1,0,1,URGENT,0,8,104,10000,13096,13096,20000,0
 2,1,2,ROUTINE,100000,100008,100110,110000,113095,13095,0,0
 3,1,4,URGENT,103000,103009,113191,123000,126095,23095,20000,1
@@ -158,8 +158,8 @@ order,round,msg_id,class,event_us,queued_us,selected_us,forwarded_us,finish_us,e
 34,11,36,URGENT,1109000,1109009,1126191,1136000,1139095,30095,20000,1
 35,11,33,ROUTINE,1102000,1102009,1139197,1149003,1152098,50098,0,0
 36,11,34,ROUTINE,1104000,1104009,1152199,1162000,1165095,61095,0,0
---- SUMMARY ---
+--- SUMMARY ---
 URGENT sent=13 completed=13 avg_e2e_us=19095 worst_e2e_us=30095 misses=5
 ROUTINE sent=23 completed=23 avg_e2e_us=27226 worst_e2e_us=61095
 alerts=13 gate=CLOSED dropped=0 trace_lost=0
---- END ---
+--- END ---
