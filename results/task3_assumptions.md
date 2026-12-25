@@ -22,7 +22,7 @@
 |---|---|---:|---:|---:|---:|---|
 | T1_GateControl | Event-driven | 3 | NOT FOUND | 3 ms | 15 ms local / 20 ms e2e | Released by T3 after forwarding a link message |
 | T2_TrackMonitor | Periodic | 2 | 20 ms | 2 ms Normal / 14 ms Stress | 20 ms | Every 5th T2 job is urgent |
-| T3_LinkManager | Event-driven | 2 | NOT FOUND | 10 ms link wait | No local deadline | `xQueueReceive(linkQueue)` FIFO; `vTaskDelay(10 ms)` |
+| T3_LinkManager | Event-driven | 2 | NOT FOUND | 10 ms link wait | No local deadline | `URGENT_FIRST=0`: `xQueueReceive(linkQueue)` FIFO; `URGENT_FIRST=1`: urgent queue first; `vTaskDelay(10 ms)` |
 | T4_DiagLogger | Periodic | 1 | 50 ms | 6 ms | 50 ms | Periodic routine message |
 
 ## Hyperperiod and Utilization
@@ -42,16 +42,8 @@
 
 ## Queue Policy
 
-Urgent-first queueing is **NOT implemented** in `src/sketch.ino`.
+Role 4 implements urgent-first queueing in `src/sketch.ino` with the compile-time macro `URGENT_FIRST`. The default is `URGENT_FIRST 0`, which uses FIFO: T3 calls `xQueueReceive(linkQueue, &m, portMAX_DELAY)`. Setting `URGENT_FIRST 1` sends urgent messages to `urgentQueue`, gives T3 a counting semaphore for queued messages, and makes T3 receive from `urgentQueue` before `linkQueue`.
 
-`linkQueue` uses:
-
-```cpp
-void linkGet(Message &m) { xQueueReceive(linkQueue, &m, portMAX_DELAY); }  // FIFO
-```
-
-T3 consumes messages in FIFO arrival order. The source has no urgent priority queue or urgent-first policy.
-
-Role 1 discusses FIFO or urgent-first queue policies, but `src/sketch.ino` implements FIFO only.
+Role 3's predicted Gantt charts, `logs/normal.txt`, `logs/stress.txt`, Normal/Stress CSVs, and metrics specifically evaluate the FIFO baseline configuration. Those Role 3 results are unchanged. Role 4's separate `logs/fifo.txt` and `logs/urgent_first.txt` test the collision workload in the two queue-policy modes.
 
 The standalone predicted Gantt charts use `[0, 100] ms` and `xlim(-2, 102)`. `compare_stress_trace.png` simulates the full `[0, 1000] ms` release window and crops the viewport to `[-2, 142] ms` so both Predicted and Observed Stress views show jobs through `140 ms`, including observed T4 job 1 finishing at `118.917 ms` and T2 job 3 finishing at `80.548 ms`.
