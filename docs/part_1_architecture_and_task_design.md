@@ -21,7 +21,7 @@ The system consists of **4 concurrent FreeRTOS application tasks** (**2 periodic
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | **`T1_GateControl`** (Receiver) | Event-driven | Triggered by incoming message from `T3_LinkManager` (via Queue / Task Notification) | $3\text{ ms}$ (calibrated busy-wait loop simulating safety validation & actuator actuation) | **3 (High)** | $15\text{ ms}$ (local) / $20\text{ ms}$ (E2E) | Processes urgent train alerts, triggers warning lights/siren, commands gate closure, and logs `Finish`. |
 | **`T2_TrackMonitor`** (Sender) | Periodic | Every $20\text{ ms}$ | $2\text{ ms}$ (calibrated busy-wait loop simulating sensor polling & packet formatting) | **2 (Medium)** | $20\text{ ms}$ | Polls track sensor inputs, generates routine status messages and urgent train-approach alerts with unique IDs and timestamps, and enqueues them. |
-| **`T3_LinkManager`** (Simulated Link) | Event-driven | Triggered when a message is available in the link buffer | $10\text{ ms}$ (fixed non-preemptive transmission delay per message) | **2 (Medium)** | — | Selects the next queued message using the active policy (**FIFO** or **Urgent-first**), enforces the fixed $10\text{ ms}$ link delay, and forwards it to `T1_GateControl`. |
+| **`T3_LinkManager`** (Simulated Link) | Event-driven | Triggered when a message is available in the link buffer | $10\text{ ms}$ link delay via `vTaskDelay(10)` — non-preemptive on the communication channel (transmission completes before the next message is selected), while the task blocks on the CPU so other tasks can run | **2 (Medium)** | — | Selects the next queued message using the active policy (**FIFO** or **Urgent-first**), enforces the fixed $10\text{ ms}$ link delay, and forwards it to `T1_GateControl`. |
 | **`T4_DiagLogger`** (Background) | Periodic | Every $50\text{ ms}$ | $6\text{ ms}$ (calibrated busy-wait loop simulating health checks & telemetry formatting) | **1 (Low)** | $50\text{ ms}$ | Performs non-critical system health diagnostics, heartbeat updates, and routine status logging. |
 
 * **Basis for Execution Time Estimates:** Because Wokwi simulates the ESP32-C3 without physical sensors or motors, each task's CPU demand is modeled using a deterministic busy-wait computation loop calibrated against `esp_timer_get_time()` (rather than `vTaskDelay()`, which blocks the task).
@@ -80,5 +80,142 @@ All four tasks, the message queues, and the simulated communication link are pla
 
 1. **Generation (Sender):** `T2_TrackMonitor` (and `T4_DiagLogger` for routine traffic) creates messages tagged with a unique `msg_id`, message class (`URGENT` or `ROUTINE`), and `sender_timestamp`.
 2. **Queueing & Policy Selection:** Messages enter the link buffer. When the link is free, `T3_LinkManager` selects the next message strictly by arrival order (**FIFO**) or prioritizes any waiting `URGENT` message ahead of `ROUTINE` messages (**Urgent-first**, FIFO within each class).
-3. **Transmission (Simulated Link):** `T3_LinkManager` holds the channel for a fixed $10\text{ ms}$ non-preemptive transmission delay before forwarding the message.
+3. **Transmission (Simulated Link):** `T3_LinkManager` holds the communication channel for a fixed $10\text{ ms}$ non-preemptive transmission delay via `vTaskDelay(10)` (blocking on the CPU so other tasks can execute) before forwarding the message.
 4. **Actuation (Receiver):** `T1_GateControl` receives the forwarded message, executes the gate-closure routine, and records the `Finish` timestamp on the common board clock.
+
+---
+
+## 1.4 Scheduling Prediction
+
+### Assumptions (Ideal Zero-Overhead Model)
+
+* **Platform & Scheduler:** Single-core ESP32-C3 running preemptive priority-based FreeRTOS at a $1000\text{ Hz}$ tick rate ($1\text{ tick} = 1\text{ ms}$, `portTICK_PERIOD_MS = 1`), with periodic tasks released in phase at $t = 0\text{ ms}$ (`epochTick`).
+* **Zero Overheads:** Context-switch latency, queue/semaphore overhead, and `gateMutex` hold time are modeled as $0\text{ ms}$. Trace rows are buffered in RAM and printed over Serial only after the run ends.
+* **Non-Busy Link Delay & Immediate `T1` Preemption:** `T3_LinkManager` (Priority 2) blocks via `vTaskDelay(10)` during each $10\text{ ms}$ transmission, leaving the CPU free. Once the delay finishes and `T3` calls `xQueueSend(gateQueue, ...)`, `T1_GateControl` (Priority 3) immediately preempts `T3` before `T3` can loop back to dequeue the next waiting message.
+* **Equal-Priority Tie-Breaking (`T2` vs. `T3`):** Both run at Priority 2 (`T3` is created before `T2`). When `T1` finishes and blocks while both are ready, the ideal model resumes `T3` first to dequeue the next message in $0\text{ ms}$ and immediately block in `vTaskDelay(10)`, returning the CPU to `T2`.
+* **Baseline Policy & Offered CPU Load:** Part 2 scheduling predictions use the **FIFO** link policy (`URGENT_FIRST = 0`) across the $\text{LCM}(20, 50) = 100\text{ ms}$ hyperperiod ($7$ messages per $100\text{ ms}$: $5$ from `T2`, $2$ from `T4`, giving $70\%$ link utilization):
+  * **Normal ($C_{T2} = 2\text{ ms}$):** $10\%\text{ (T2)} + 21\%\text{ (T1)} + 12\%\text{ (T4)} = 43\%$ offered CPU load.
+  * **Stress ($C_{T2} = 14\text{ ms}$):** $70\%\text{ (T2)} + 21\%\text{ (T1)} + 12\%\text{ (T4)} = 103\%$ offered CPU load.
+
+*(Full assumption list: [task3_assumptions.md](../results/task3_assumptions.md).)*
+
+### Case 1: Normal Mode ($C_{T2} = 2\text{ ms}$) — Contention & Mid-Job Preemption
+
+1. **Simultaneous Release & Urgent Path ($0\text{–}15\text{ ms}$):**
+   * At $t = 0\text{ ms}$, `T2` job 0 (Priority 2, **URGENT**) and `T4` job 0 (Priority 1, ROUTINE) are released together. Because Priority 2 > Priority 1, `T2` executes first ($0\text{–}2\text{ ms}$) while `T4` waits in the ready queue ($\text{start delay} = 2\text{ ms}$).
+   * At $t = 2\text{ ms}$, `T2` enqueues `msg_id=1` (URGENT) and blocks via `vTaskDelayUntil` until $20\text{ ms}$. `T3` dequeues `msg_id=1` and immediately blocks in `vTaskDelay(10)` ($2\text{–}12\text{ ms}$).
+   * From $2\text{–}8\text{ ms}$, `T4` job 0 runs ($6\text{ ms}$), enqueues `msg_id=2` (ROUTINE) at $8\text{ ms}$ (which waits in `linkQueue` behind `msg_id=1`), and finishes ($\text{response} = 8\text{ ms} \le 50\text{ ms}$, **MET**).
+   * At $t = 12\text{ ms}$, `T3` forwards `msg_id=1` to `gateQueue`, and `T1` job 0 (Priority 3) immediately preempts `T3` and executes $12\text{–}15\text{ ms}$.
+   * **Predicted Outcome (`T1` job 0, URGENT):** Local response $= 15 - 12 = 3\text{ ms} \le 15\text{ ms}$ (**MET**); end-to-end response $= 15 - 0 = 15\text{ ms} \le 20\text{ ms}$ (**MET**). At $15\text{ ms}$, `T1` blocks and `T3` starts transmitting `msg_id=2` ($15\text{–}25\text{ ms}$, after $7\text{ ms}$ FIFO queue wait).
+
+2. **Direct Mid-Job CPU Preemption ($50\text{–}60\text{ ms}$):**
+   * `T2` job 2 runs $41\text{–}43\text{ ms}$ (delayed $1\text{ ms}$ by `T1` job 2 at $38\text{–}41\text{ ms}$) and enqueues `msg_id=4` at $43\text{ ms}$, so `T3` transmits `msg_id=4` across $43\text{–}53\text{ ms}$.
+   * At $t = 50\text{ ms}$, `T4` job 1 (Priority 1, $C = 6\text{ ms}$, $D = 50\text{ ms}$) releases and runs $50\text{–}53\text{ ms}$ ($3\text{ ms}$ completed).
+   * At $t = 53\text{ ms}$ (**Preemption**), `T3` forwards `msg_id=4` to `T1`. **`T1` job 3 (Priority 3) immediately preempts the unfinished `T4` job 1**, running $53\text{–}56\text{ ms}$ ($\text{local response} = 3\text{ ms} \le 15\text{ ms}$, **MET**). `T4` remains ready-to-run during $53\text{–}56\text{ ms}$.
+   * At $t = 56\text{ ms}$, `T1` blocks on `gateQueue`; `T4` job 1 resumes its remaining $3\text{ ms}$ ($56\text{–}59\text{ ms}$) and finishes at $59\text{ ms}$ ($\text{response} = 9\text{ ms} \le 50\text{ ms}$, **MET**).
+
+```text
+Normal Mode — Predicted Execution Order (50–60 ms, mid-job preemption)
+Time (ms): 50   51   52   53   54   55   56   57   58   59   60
+T1 (P3):                  [====T1 j3====]                       (3 ms, MET)
+T3 (P2):   [---link 43..53---]^fwd                              (blocked on vTaskDelay)
+T4 (P1):   [====T4 j1====]|..preempted..|[====T4 j1====]        (response = 9 ms, MET)
+                          ^ preemption at t = 53 ms
+```
+
+### Case 2: Stress Mode ($C_{T2} = 14\text{ ms}$) — High-Priority Preemption & Predicted Urgent E2E Miss
+
+1. **Execution Order ($0\text{–}40\text{ ms}$):**
+   * `T2` job 0 (Priority 2, **URGENT**, $C = 14\text{ ms}$) releases at $0\text{ ms}$ alongside `T4` job 0 (Priority 1) and runs $0\text{–}14\text{ ms}$ ($\text{response} = 14\text{ ms} \le 20\text{ ms}$, **MET**), enqueuing `msg_id=1` at $14\text{ ms}$.
+   * At $t = 14\text{ ms}$, `T3` dequeues `msg_id=1` and blocks in `vTaskDelay(10)` ($14\text{–}24\text{ ms}$). `T4` job 0 executes $14\text{–}20\text{ ms}$ ($\text{start delay} = 14\text{ ms}$, $\text{response} = 20\text{ ms} \le 50\text{ ms}$, **MET**) and enqueues `msg_id=2` (ROUTINE) at $20\text{ ms}$.
+   * At $t = 20\text{ ms}$, `T2` job 1 (Priority 2, $C = 14\text{ ms}$, $D = 20\text{ ms}$) starts and completes $4\text{ ms}$ of work ($20\text{–}24\text{ ms}$).
+   * At $t = 24\text{ ms}$ (**Preemption**), `T3` finishes its link wait and forwards `msg_id=1` (URGENT). **`T1` job 0 (Priority 3) immediately preempts `T2` job 1 (Priority 2)** and runs $24\text{–}27\text{ ms}$.
+   * At $t = 27\text{ ms}$, `T1` blocks; `T3` dequeues `msg_id=2` ($7\text{ ms}$ queue wait, $20\text{–}27\text{ ms}$) and starts its $10\text{ ms}$ link delay ($27\text{–}37\text{ ms}$). `T2` job 1 resumes its remaining $10\text{ ms}$ ($27\text{–}37\text{ ms}$) and finishes at $37\text{ ms}$ ($\text{response} = 17\text{ ms} \le 20\text{ ms}$, **MET**).
+
+```text
+Stress Mode — Predicted Execution Order (0–40 ms)
+Time (ms): 0             14     20   24  27        37  40
+T1 (P3):                             [T1]                 (j0 URGENT: local 3 ms MET, E2E 27 ms MISS)
+T2 (P2):   [===T2 j0====]       [T2j1|..|[==T2 j1==]      (j0: 14 ms MET; j1: preempted at 24 ms, 17 ms MET)
+T3 (P2):                 [-link 14..24-]^ [-link 27..37-] (blocked on vTaskDelay; msg 2 waits 20..27 ms)
+T4 (P1):                 [T4 j0]                          (start delay 14 ms, response 20 ms MET)
+                                     ^ preemption at t = 24 ms
+```
+
+2. **Predicted Deadline Outcomes in Stress Mode:**
+   * **`T1` job 0 (URGENT):** Meets its **local** $15\text{ ms}$ deadline ($27 - 24 = 3\text{ ms} \le 15\text{ ms}$, **MET**) because Priority 3 guarantees immediate preemption, **but misses its $20\text{ ms}$ end-to-end deadline** ($27 - 0 = 27\text{ ms} > 20\text{ ms}$, **MISS**). Even with $0\text{ ms}$ link queueing delay, $C_{T2} (14\text{ ms}) + \text{Link} (10\text{ ms}) + C_{T1} (3\text{ ms}) = 27\text{ ms} > 20\text{ ms}$.
+   * **System-Wide Stress Trend ($0\text{–}1000\text{ ms}$):** Because offered CPU load is $103\%$, all $10/10$ urgent alerts are predicted to miss the $20\text{ ms}$ E2E deadline ($27\text{–}36\text{ ms}$ ideal), `T1` maintains $0$ local misses, and lowest-priority `T4_DiagLogger` accumulates a growing backlog ($18/20$ predicted misses over $0\text{–}1000\text{ ms}$).
+
+### Full Hyperperiod Gantt Charts
+
+* **Normal Mode ($[0, 100]\text{ ms}$):** [predicted_gantt_normal.png](../results/predicted_gantt_normal.png)
+* **Stress Mode ($[0, 100]\text{ ms}$):** [predicted_gantt_stress.png](../results/predicted_gantt_stress.png)
+
+
+---
+
+## 1.4 Scheduling Prediction
+
+### Assumptions (Ideal Zero-Overhead Model)
+
+* **Platform & Scheduler:** Single-core ESP32-C3 running preemptive priority-based FreeRTOS at a $1000\text{ Hz}$ tick rate ($1\text{ tick} = 1\text{ ms}$, `portTICK_PERIOD_MS = 1`), with periodic tasks released in phase at $t = 0\text{ ms}$ (`epochTick`).
+* **Zero Overheads:** Context-switch latency, queue/semaphore overhead, and `gateMutex` hold time are modeled as $0\text{ ms}$. Trace rows are buffered in RAM and printed over Serial only after the run ends.
+* **Non-Busy Link Delay & Immediate `T1` Preemption:** `T3_LinkManager` (Priority 2) blocks via `vTaskDelay(10)` during each $10\text{ ms}$ transmission, leaving the CPU free. Once the delay finishes and `T3` calls `xQueueSend(gateQueue, ...)`, `T1_GateControl` (Priority 3) immediately preempts `T3` before `T3` can loop back to dequeue the next waiting message.
+* **Equal-Priority Tie-Breaking (`T2` vs. `T3`):** Both run at Priority 2 (`T3` is created before `T2`). When `T1` finishes and blocks while both are ready, the ideal model resumes `T3` first to dequeue the next message in $0\text{ ms}$ and immediately block in `vTaskDelay(10)`, returning the CPU to `T2`.
+* **Baseline Policy & Offered CPU Load:** Part 2 scheduling predictions use the **FIFO** link policy (`URGENT_FIRST = 0`) across the $\text{LCM}(20, 50) = 100\text{ ms}$ hyperperiod ($7$ messages per $100\text{ ms}$: $5$ from `T2`, $2$ from `T4`, giving $70\%$ link utilization):
+  * **Normal ($C_{T2} = 2\text{ ms}$):** $10\%\text{ (T2)} + 21\%\text{ (T1)} + 12\%\text{ (T4)} = 43\%$ offered CPU load.
+  * **Stress ($C_{T2} = 14\text{ ms}$):** $70\%\text{ (T2)} + 21\%\text{ (T1)} + 12\%\text{ (T4)} = 103\%$ offered CPU load.
+
+*(Full assumption list: [task3_assumptions.md](../results/task3_assumptions.md).)*
+
+### Case 1: Normal Mode ($C_{T2} = 2\text{ ms}$) — Contention & Mid-Job Preemption
+
+1. **Simultaneous Release & Urgent Path ($0\text{–}15\text{ ms}$):**
+   * At $t = 0\text{ ms}$, `T2` job 0 (Priority 2, **URGENT**) and `T4` job 0 (Priority 1, ROUTINE) are released together. Because Priority 2 > Priority 1, `T2` executes first ($0\text{–}2\text{ ms}$) while `T4` waits in the ready queue ($\text{start delay} = 2\text{ ms}$).
+   * At $t = 2\text{ ms}$, `T2` enqueues `msg_id=1` (URGENT) and blocks via `vTaskDelayUntil` until $20\text{ ms}$. `T3` dequeues `msg_id=1` and immediately blocks in `vTaskDelay(10)` ($2\text{–}12\text{ ms}$).
+   * From $2\text{–}8\text{ ms}$, `T4` job 0 runs ($6\text{ ms}$), enqueues `msg_id=2` (ROUTINE) at $8\text{ ms}$ (which waits in `linkQueue` behind `msg_id=1`), and finishes ($\text{response} = 8\text{ ms} \le 50\text{ ms}$, **MET**).
+   * At $t = 12\text{ ms}$, `T3` forwards `msg_id=1` to `gateQueue`, and `T1` job 0 (Priority 3) immediately preempts `T3` and executes $12\text{–}15\text{ ms}$.
+   * **Predicted Outcome (`T1` job 0, URGENT):** Local response $= 15 - 12 = 3\text{ ms} \le 15\text{ ms}$ (**MET**); end-to-end response $= 15 - 0 = 15\text{ ms} \le 20\text{ ms}$ (**MET**). At $15\text{ ms}$, `T1` blocks and `T3` starts transmitting `msg_id=2` ($15\text{–}25\text{ ms}$, after $7\text{ ms}$ FIFO queue wait).
+
+2. **Direct Mid-Job CPU Preemption ($50\text{–}60\text{ ms}$):**
+   * `T2` job 2 runs $41\text{–}43\text{ ms}$ (delayed $1\text{ ms}$ by `T1` job 2 at $38\text{–}41\text{ ms}$) and enqueues `msg_id=4` at $43\text{ ms}$, so `T3` transmits `msg_id=4` across $43\text{–}53\text{ ms}$.
+   * At $t = 50\text{ ms}$, `T4` job 1 (Priority 1, $C = 6\text{ ms}$, $D = 50\text{ ms}$) releases and runs $50\text{–}53\text{ ms}$ ($3\text{ ms}$ completed).
+   * At $t = 53\text{ ms}$ (**Preemption**), `T3` forwards `msg_id=4` to `T1`. **`T1` job 3 (Priority 3) immediately preempts the unfinished `T4` job 1**, running $53\text{–}56\text{ ms}$ ($\text{local response} = 3\text{ ms} \le 15\text{ ms}$, **MET**). `T4` remains ready-to-run during $53\text{–}56\text{ ms}$.
+   * At $t = 56\text{ ms}$, `T1` blocks on `gateQueue`; `T4` job 1 resumes its remaining $3\text{ ms}$ ($56\text{–}59\text{ ms}$) and finishes at $59\text{ ms}$ ($\text{response} = 9\text{ ms} \le 50\text{ ms}$, **MET**).
+
+```text
+Normal Mode — Predicted Execution Order (50–60 ms, mid-job preemption)
+Time (ms): 50   51   52   53   54   55   56   57   58   59   60
+T1 (P3):                  [====T1 j3====]                       (3 ms, MET)
+T3 (P2):   [---link 43..53---]^fwd                              (blocked on vTaskDelay)
+T4 (P1):   [====T4 j1====]|..preempted..|[====T4 j1====]        (response = 9 ms, MET)
+                          ^ preemption at t = 53 ms
+```
+
+### Case 2: Stress Mode ($C_{T2} = 14\text{ ms}$) — High-Priority Preemption & Predicted Urgent E2E Miss
+
+1. **Execution Order ($0\text{–}40\text{ ms}$):**
+   * `T2` job 0 (Priority 2, **URGENT**, $C = 14\text{ ms}$) releases at $0\text{ ms}$ alongside `T4` job 0 (Priority 1) and runs $0\text{–}14\text{ ms}$ ($\text{response} = 14\text{ ms} \le 20\text{ ms}$, **MET**), enqueuing `msg_id=1` at $14\text{ ms}$.
+   * At $t = 14\text{ ms}$, `T3` dequeues `msg_id=1` and blocks in `vTaskDelay(10)` ($14\text{–}24\text{ ms}$). `T4` job 0 executes $14\text{–}20\text{ ms}$ ($\text{start delay} = 14\text{ ms}$, $\text{response} = 20\text{ ms} \le 50\text{ ms}$, **MET**) and enqueues `msg_id=2` (ROUTINE) at $20\text{ ms}$.
+   * At $t = 20\text{ ms}$, `T2` job 1 (Priority 2, $C = 14\text{ ms}$, $D = 20\text{ ms}$) starts and completes $4\text{ ms}$ of work ($20\text{–}24\text{ ms}$).
+   * At $t = 24\text{ ms}$ (**Preemption**), `T3` finishes its link wait and forwards `msg_id=1` (URGENT). **`T1` job 0 (Priority 3) immediately preempts `T2` job 1 (Priority 2)** and runs $24\text{–}27\text{ ms}$.
+   * At $t = 27\text{ ms}$, `T1` blocks; `T3` dequeues `msg_id=2` ($7\text{ ms}$ queue wait, $20\text{–}27\text{ ms}$) and starts its $10\text{ ms}$ link delay ($27\text{–}37\text{ ms}$). `T2` job 1 resumes its remaining $10\text{ ms}$ ($27\text{–}37\text{ ms}$) and finishes at $37\text{ ms}$ ($\text{response} = 17\text{ ms} \le 20\text{ ms}$, **MET**).
+
+```text
+Stress Mode — Predicted Execution Order (0–40 ms)
+Time (ms): 0             14     20   24  27        37  40
+T1 (P3):                             [T1]                 (j0 URGENT: local 3 ms MET, E2E 27 ms MISS)
+T2 (P2):   [===T2 j0====]       [T2j1|..|[==T2 j1==]      (j0: 14 ms MET; j1: preempted at 24 ms, 17 ms MET)
+T3 (P2):                 [-link 14..24-]^ [-link 27..37-] (blocked on vTaskDelay; msg 2 waits 20..27 ms)
+T4 (P1):                 [T4 j0]                          (start delay 14 ms, response 20 ms MET)
+                                     ^ preemption at t = 24 ms
+```
+
+2. **Predicted Deadline Outcomes in Stress Mode:**
+   * **`T1` job 0 (URGENT):** Meets its **local** $15\text{ ms}$ deadline ($27 - 24 = 3\text{ ms} \le 15\text{ ms}$, **MET**) because Priority 3 guarantees immediate preemption, **but misses its $20\text{ ms}$ end-to-end deadline** ($27 - 0 = 27\text{ ms} > 20\text{ ms}$, **MISS**). Even with $0\text{ ms}$ link queueing delay, $C_{T2} (14\text{ ms}) + \text{Link} (10\text{ ms}) + C_{T1} (3\text{ ms}) = 27\text{ ms} > 20\text{ ms}$.
+   * **System-Wide Stress Trend ($0\text{–}1000\text{ ms}$):** Because offered CPU load is $103\%$, all $10/10$ urgent alerts are predicted to miss the $20\text{ ms}$ E2E deadline ($27\text{–}36\text{ ms}$ ideal), `T1` maintains $0$ local misses, and lowest-priority `T4_DiagLogger` accumulates a growing backlog ($18/20$ predicted misses over $0\text{–}1000\text{ ms}$).
+
+### Full Hyperperiod Gantt Charts
+
+* **Normal Mode ($[0, 100]\text{ ms}$):** [predicted_gantt_normal.png](../results/predicted_gantt_normal.png)
+* **Stress Mode ($[0, 100]\text{ ms}$):** [predicted_gantt_stress.png](../results/predicted_gantt_stress.png)
